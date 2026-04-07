@@ -323,6 +323,11 @@ def _build_media_placeholder(event) -> str:
     parts = []
     media_urls = getattr(event, "media_urls", None) or []
     media_types = getattr(event, "media_types", None) or []
+    if len(media_urls) != len(media_types):
+        logger.warning(
+            "Media array mismatch: %d URLs but %d types — padding with empty types",
+            len(media_urls), len(media_types),
+        )
     for i, url in enumerate(media_urls):
         mtype = media_types[i] if i < len(media_types) else ""
         if mtype.startswith("image/") or getattr(event, "message_type", None) == MessageType.PHOTO:
@@ -1893,7 +1898,7 @@ class GatewayRunner:
                     _quick_key[:30], _stale_age, _stale_idle,
                     _raw_stale_timeout, _stale_detail,
                 )
-                del self._running_agents[_quick_key]
+                self._running_agents.pop(_quick_key, None)
                 self._running_agents_ts.pop(_quick_key, None)
 
         if _quick_key in self._running_agents:
@@ -1919,8 +1924,7 @@ class GatewayRunner:
                 if adapter and hasattr(adapter, 'get_pending_message'):
                     adapter.get_pending_message(_quick_key)  # consume and discard
                 self._pending_messages.pop(_quick_key, None)
-                if _quick_key in self._running_agents:
-                    del self._running_agents[_quick_key]
+                self._running_agents.pop(_quick_key, None)
                 logger.info("HARD STOP for session %s — session lock released", _quick_key[:20])
                 return "⚡ Force-stopped. The session is unlocked — you can send a new message."
 
@@ -1942,8 +1946,7 @@ class GatewayRunner:
                 self._pending_messages.pop(_quick_key, None)
                 # Clean up the running agent entry so the reset handler
                 # doesn't think an agent is still active.
-                if _quick_key in self._running_agents:
-                    del self._running_agents[_quick_key]
+                self._running_agents.pop(_quick_key, None)
                 return await self._handle_reset_command(event)
 
             # /queue <prompt> — queue without interrupting
@@ -1999,8 +2002,7 @@ class GatewayRunner:
                 # Agent is being set up but not ready yet.
                 if event.get_command() == "stop":
                     # Force-clean the sentinel so the session is unlocked.
-                    if _quick_key in self._running_agents:
-                        del self._running_agents[_quick_key]
+                    self._running_agents.pop(_quick_key, None)
                     logger.info("HARD STOP (pending) for session %s — sentinel cleared", _quick_key[:20])
                     return "⚡ Force-stopped. The agent was still starting — session unlocked."
                 # Queue the message so it will be picked up after the
@@ -2291,7 +2293,7 @@ class GatewayRunner:
             # (exception, command fallthrough, etc.) the sentinel must
             # not linger or the session would be permanently locked out.
             if self._running_agents.get(_quick_key) is _AGENT_PENDING_SENTINEL:
-                del self._running_agents[_quick_key]
+                self._running_agents.pop(_quick_key, None)
             self._running_agents_ts.pop(_quick_key, None)
 
     async def _handle_message_with_agent(self, event, source, _quick_key: str):
@@ -2971,10 +2973,29 @@ class GatewayRunner:
                         display_reasoning = last_reasoning.strip()
                     response = f"💭 **Reasoning:**\n```\n{display_reasoning}\n```\n\n{response}"
 
-            # Emit agent:end hook
+            # Emit agent:end hook (includes complexity metrics for learning hooks)
+            _tool_call_count = sum(
+                1 for m in agent_messages
+                if m.get("role") == "assistant" and m.get("tool_calls")
+            )
+            # Count tool errors: tool-role messages containing error/fail keywords
+            _tool_error_count = 0
+            _error_snippets = []
+            for _m in agent_messages:
+                if _m.get("role") == "tool":
+                    _tc = str(_m.get("content", ""))
+                    if any(kw in _tc.lower() for kw in ("error", "traceback", "failed", "exception", "errno")):
+                        _tool_error_count += 1
+                        if len(_error_snippets) < 3:
+                            _error_snippets.append(_tc[:120])
             await self.hooks.emit("agent:end", {
                 **hook_ctx,
                 "response": (response or "")[:500],
+                "api_calls": _api_calls,
+                "tool_call_count": _tool_call_count,
+                "tool_error_count": _tool_error_count,
+                "error_snippets": _error_snippets,
+                "response_time": _response_time,
             })
             
             # Check for pending process watchers (check_interval on background processes)
@@ -3390,16 +3411,14 @@ class GatewayRunner:
         agent = self._running_agents.get(session_key)
         if agent is _AGENT_PENDING_SENTINEL:
             # Force-clean the sentinel so the session is unlocked.
-            if session_key in self._running_agents:
-                del self._running_agents[session_key]
+            self._running_agents.pop(session_key, None)
             logger.info("HARD STOP (pending) for session %s — sentinel cleared", session_key[:20])
             return "⚡ Force-stopped. The agent was still starting — session unlocked."
         if agent:
             agent.interrupt("Stop requested")
             # Force-clean the session lock so a truly hung agent doesn't
             # keep it locked forever.
-            if session_key in self._running_agents:
-                del self._running_agents[session_key]
+            self._running_agents.pop(session_key, None)
             return "⚡ Force-stopped. The session is unlocked — you can send a new message."
         else:
             return "No active task to stop."
@@ -5126,8 +5145,7 @@ class GatewayRunner:
             logger.debug("Memory flush on resume failed: %s", e)
 
         # Clear any running agent for this session key
-        if session_key in self._running_agents:
-            del self._running_agents[session_key]
+        self._running_agents.pop(session_key, None)
 
         # Switch the session entry to point at the old session
         new_entry = self.session_store.switch_session(session_key, target_id)
@@ -5419,8 +5437,7 @@ class GatewayRunner:
         )
 
         if not has_blocking_approval(session_key):
-            if session_key in self._pending_approvals:
-                self._pending_approvals.pop(session_key)
+            if self._pending_approvals.pop(session_key, None) is not None:
                 return "⚠️ Approval expired (agent is no longer waiting). Ask the agent to try again."
             return "No pending command to approve."
 
@@ -5468,8 +5485,7 @@ class GatewayRunner:
         )
 
         if not has_blocking_approval(session_key):
-            if session_key in self._pending_approvals:
-                self._pending_approvals.pop(session_key)
+            if self._pending_approvals.pop(session_key, None) is not None:
                 return "❌ Command denied (approval was stale)."
             return "No pending command to deny."
 
@@ -7007,7 +7023,10 @@ class GatewayRunner:
             while agent_holder[0] is None:
                 await asyncio.sleep(0.05)
             if session_key:
-                self._running_agents[session_key] = agent_holder[0]
+                # Only set if the sentinel is still in place; if /stop already
+                # cleaned up, we must not re-register the agent.
+                if self._running_agents.get(session_key) is _AGENT_PENDING_SENTINEL:
+                    self._running_agents[session_key] = agent_holder[0]
         
         tracking_task = asyncio.create_task(track_agent())
         
@@ -7309,8 +7328,8 @@ class GatewayRunner:
             
             # Clean up tracking
             tracking_task.cancel()
-            if session_key and session_key in self._running_agents:
-                del self._running_agents[session_key]
+            if session_key:
+                self._running_agents.pop(session_key, None)
             if session_key:
                 self._running_agents_ts.pop(session_key, None)
             

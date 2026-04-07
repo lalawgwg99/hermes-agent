@@ -154,6 +154,69 @@ class _SafeWriter:
         return getattr(self._inner, name)
 
 
+def _load_and_consume_reflection_signals() -> str:
+    """Read and consume pending reflection signals from the learning hook.
+
+    Returns a short system-prompt block nudging the agent to reflect on recent
+    complex work, or empty string if no signals are pending.  The signals file
+    is deleted after reading so the nudge only appears once.
+    """
+    signals_path = Path.home() / ".hermes" / ".pending_reflections"
+    if not signals_path.exists():
+        return ""
+    try:
+        raw = signals_path.read_text(encoding="utf-8").strip()
+        if not raw:
+            signals_path.unlink(missing_ok=True)
+            return ""
+        import json as _json
+        lines = raw.splitlines()
+        entries = []
+        has_errors = False
+        for line in lines[-3:]:  # At most 3 recent signals
+            try:
+                sig = _json.loads(line)
+                preview = sig.get("message_preview", "")[:80]
+                tc = sig.get("tool_calls", 0)
+                sig_type = sig.get("type", "complex")
+                errors = sig.get("tool_errors", 0)
+                label = f"{tc} tool calls"
+                if errors:
+                    label += f", {errors} errors"
+                    has_errors = True
+                if "repeated_error" in sig_type:
+                    label += " [REPEATED ERROR]"
+                    has_errors = True
+                err_samples = sig.get("error_samples", [])
+                entry = f"- \"{preview}\" ({label})"
+                if err_samples:
+                    entry += "\n  errors: " + "; ".join(s[:60] for s in err_samples)
+                entries.append(entry)
+            except _json.JSONDecodeError:
+                continue
+        signals_path.unlink(missing_ok=True)
+        if not entries:
+            return ""
+        nudge = (
+            "# Learning reflection\n"
+            "Your recent tasks (auto-detected by the learning hook):\n"
+            + "\n".join(entries) + "\n"
+        )
+        if has_errors:
+            nudge += (
+                "ERRORS DETECTED: If you resolved errors above, save the fix pattern "
+                "as a skill so you don't repeat the same debugging next time. "
+                "Repeated errors (marked [REPEATED ERROR]) are HIGH PRIORITY to save.\n"
+            )
+        nudge += (
+            "Quick check: any reusable pattern, workaround, or script worth "
+            "saving as a skill or memory? If yes, save now. If not, carry on."
+        )
+        return nudge
+    except Exception:
+        return ""
+
+
 def _install_safe_stdio() -> None:
     """Wrap stdout/stderr so best-effort console output cannot crash the agent."""
     for stream_name in ("stdout", "stderr"):
@@ -2709,7 +2772,17 @@ class AIAgent:
             except Exception:
                 pass
 
+        # Inject pending reflection signals from the learning hook.
+        # Signals are written by ~/.hermes/hooks/learning-signal/ after complex
+        # agent runs.  Reading + consuming them here closes the learning loop:
+        # the agent sees what it did last time and can decide to save a skill or
+        # memory.  The file is deleted after reading to avoid repeated injection.
         has_skills_tools = any(name in self.valid_tool_names for name in ['skills_list', 'skill_view', 'skill_manage'])
+        if has_skills_tools:
+            _reflection_nudge = _load_and_consume_reflection_signals()
+            if _reflection_nudge:
+                prompt_parts.append(_reflection_nudge)
+
         if has_skills_tools:
             avail_toolsets = {
                 toolset

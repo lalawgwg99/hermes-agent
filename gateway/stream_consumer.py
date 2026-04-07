@@ -227,7 +227,7 @@ class GatewayStreamConsumer:
                         message_id=self._message_id,
                         content=text,
                     )
-                    if result.success:
+                    if result and result.success:
                         self._already_sent = True
                         self._last_sent_text = text
                     else:
@@ -248,7 +248,7 @@ class GatewayStreamConsumer:
                     content=text,
                     metadata=self.metadata,
                 )
-                if result.success and result.message_id:
+                if result and result.success and result.message_id:
                     self._message_id = result.message_id
                     self._already_sent = True
                     self._last_sent_text = text

@@ -31,7 +31,8 @@ DELEGATE_BLOCKED_TOOLS = frozenset([
     "clarify",         # no user interaction
     "memory",          # no writes to shared MEMORY.md
     "send_message",    # no cross-platform side effects
-    "execute_code",    # children should reason step-by-step, not write scripts
+    # execute_code is intentionally ALLOWED — subagents need the ability to
+    # write and run scripts when no existing tool fits the task.
 ])
 
 MAX_CONCURRENT_CHILDREN = 3

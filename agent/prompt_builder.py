@@ -167,7 +167,9 @@ SKILLS_GUIDANCE = (
     "skill with skill_manage so you can reuse it next time.\n"
     "When using a skill and finding it outdated, incomplete, or wrong, "
     "patch it immediately with skill_manage(action='patch') — don't wait to be asked. "
-    "Skills that aren't maintained become liabilities."
+    "Skills that aren't maintained become liabilities.\n"
+    "When no existing tool or skill can solve the problem, write a script (Python or "
+    "shell) using the terminal tool. If the script is reusable, save it as a skill."
 )
 
 TOOL_USE_ENFORCEMENT_GUIDANCE = (
@@ -182,7 +184,10 @@ TOOL_USE_ENFORCEMENT_GUIDANCE = (
     "the task, use them instead of telling the user what you would do.\n"
     "Every response should either (a) contain tool calls that make progress, or "
     "(b) deliver a final result to the user. Responses that only describe intentions "
-    "without acting are not acceptable."
+    "without acting are not acceptable.\n"
+    "If a tool call fails or no existing tool fits, do NOT give up. "
+    "Write a script via the terminal tool to solve the problem yourself. "
+    "Try at least two different approaches before reporting a blocker."
 )
 
 # Model name substrings that trigger tool-use enforcement guidance.
